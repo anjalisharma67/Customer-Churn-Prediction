@@ -1,8 +1,9 @@
-
 import streamlit as st
 import pandas as pd
 import joblib
 import os
+import shap
+import numpy as np
 
 # Page configuration
 st.set_page_config(
@@ -31,7 +32,12 @@ def load_model():
     return joblib.load(MODEL_PATH)
 
 model = load_model()
+@st.cache_resource
+def load_shap_explainer():
+    return shap.TreeExplainer(model.named_steps["classifier"])
 
+
+explainer = load_shap_explainer()
 # Application title
 st.title("📊 Customer Churn Prediction System")
 
@@ -46,7 +52,7 @@ st.divider()
 st.sidebar.title("Navigation")
 page = st.sidebar.radio(
     "Select a page",
-    ["Home", "Predict Churn", "Model Performance", "About"]
+    ["Home", "Predict Churn", "Model Performance", "Explainable AI (SHAP)", "About"]
 )
 
 
@@ -379,8 +385,147 @@ elif page == "Model Performance":
     st.caption(
         "The selected model is based on the highest ROC-AUC score."
     )
+    
+elif page == "Explainable AI (SHAP)":
+    
+    st.title("Explainable AI - SHAP")
+    st.write(
+        "Understand which customer attributes influence "
+        "the model's churn predictions."
+    )
 
+    st.divider()
 
+    st.subheader("Global Feature Importance")
+
+    st.write(
+        "This analysis identifies the features that have the "
+        "greatest overall influence on the model's predictions."
+    )
+
+    # Prepare customer data
+    explain_df = df.copy()
+
+    explain_df["TotalCharges"] = pd.to_numeric(
+        explain_df["TotalCharges"].astype(str).str.strip(),
+        errors="coerce"
+    ).fillna(0)
+
+    X = explain_df.drop(columns=["customerID", "Churn"])
+
+    # Select a representative sample
+    sample = X.sample(
+        n=min(100, len(X)),
+        random_state=42
+    )
+
+    # Apply the trained preprocessing pipeline
+    preprocessor = model.named_steps["preprocessor"]
+
+    X_transformed = preprocessor.transform(sample)
+
+    if hasattr(X_transformed, "toarray"):
+        X_transformed = X_transformed.toarray()
+
+    feature_names = preprocessor.get_feature_names_out()
+
+    X_transformed = pd.DataFrame(
+        X_transformed,
+        columns=feature_names
+    )
+
+    # Generate SHAP values
+    shap_values = explainer.shap_values(X_transformed)
+
+    shap_values = np.asarray(shap_values)
+
+    # Calculate average absolute SHAP importance
+    importance = np.abs(shap_values).mean(axis=0)
+
+    importance_df = pd.DataFrame({
+        "Feature": feature_names,
+        "Importance": importance
+    })
+
+    importance_df = importance_df.sort_values(
+        by="Importance",
+        ascending=False
+    ).head(15)
+
+    st.write("### Top 15 Influential Features")
+
+    st.bar_chart(
+        importance_df.set_index("Feature")
+    )
+
+    st.caption(
+        "Higher SHAP importance indicates a greater average "
+        "influence on the model's predictions. It does not "
+        "indicate whether a feature increases or decreases churn."
+    )
+    st.divider()
+
+    st.subheader("Individual Customer Explanation")
+
+    customer_index = st.selectbox(
+        "Select a customer",
+        options=list(range(len(X))),
+        format_func=lambda i: f"Customer {i + 1}"
+    )
+
+    selected_customer = X.iloc[[customer_index]]
+
+    # Transform selected customer
+    customer_transformed = preprocessor.transform(selected_customer)
+
+    if hasattr(customer_transformed, "toarray"):
+        customer_transformed = customer_transformed.toarray()
+
+    customer_transformed = pd.DataFrame(
+        customer_transformed,
+        columns=feature_names
+    )
+
+    # Calculate individual SHAP values
+    individual_shap = np.asarray(
+        explainer.shap_values(customer_transformed)
+    ).reshape(-1)
+
+    individual_importance = pd.DataFrame({
+        "Feature": feature_names,
+        "SHAP Value": individual_shap
+    })
+
+    individual_importance["Impact"] = np.where(
+        individual_importance["SHAP Value"] > 0,
+        "Increases churn prediction",
+        "Decreases churn prediction"
+    )
+
+    individual_importance["Absolute Impact"] = (
+        individual_importance["SHAP Value"].abs()
+    )
+
+    individual_importance = individual_importance.sort_values(
+        by="Absolute Impact",
+        ascending=False
+    ).head(10)
+
+    st.write("### Top 10 Factors Affecting This Customer")
+
+    st.dataframe(
+        individual_importance[
+            ["Feature", "SHAP Value", "Impact"]
+        ],
+        use_container_width=True
+    )
+
+    st.caption(
+        "Positive SHAP values push the model output towards churn; "
+        "negative values push it away from churn. These values explain "
+        "the model output, not a guaranteed real-world cause."
+    )
+    
 elif page == "About":
     st.header("About the Project")
     st.write(
